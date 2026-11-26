@@ -263,49 +263,82 @@ class LegalIntelligenceAgent:
         logger.info(f"Starting complete report generation for case: {scenario.case_name}")
         start_time = time.time()
 
-        # TODO 3: Implement complete report generation
-        # YOUR CODE HERE (approximately 40-60 lines)
-        # Steps:
-        # 1. Define section_config with (section_type, persona) pairs
-        # 2. Initialize sections list and total_cost
-        # 3. Loop through section_config
-        # 4. Get persona using self.personas.get_persona()
-        # 5. Generate content using: await asyncio.to_thread(self.generate_section_content, ...)
-        #    IMPORTANT: Use asyncio.to_thread() to prevent blocking the event loop!
-        # 6. Validate quality using self.quality_validator.validate_section()
-        # 7. Retry if quality < 0.7 (also use asyncio.to_thread for retry)
-        # 8. Create ReportSection objects
-        # 9. Assemble final AnalysisReport
-
-        # DUMMY IMPLEMENTATION - REPLACE THIS!
-        logger.warning("TODO 3 not implemented: Generating dummy report")
-
-        dummy_sections = [
-            ReportSection(
-                type="liability_assessment",
-                title="Liability Assessment",
-                content="[BROKEN] Dummy liability content",
-                agent_type="business_analyst",
-                quality_score=0.5,
-                tokens_used=100,
-                cost=0.01,
-                timestamp=datetime.now().isoformat()
-            )
+        section_config = [
+            ("liability_assessment", "business_analyst"),
+            ("damage_calculation", "business_analyst"),
+            ("prior_art_analysis", "market_researcher"),
+            ("competitive_landscape", "market_researcher"),
+            ("risk_assessment", "strategic_consultant"),
+            ("strategic_recommendations", "strategic_consultant"),
         ]
 
-        dummy_report = AnalysisReport(
-            scenario=scenario,
-            sections=dummy_sections,
-            executive_summary="[BROKEN] System not working - TODOs not implemented",
-            total_cost=0.01,
-            total_tokens=100,
-            processing_time=1.0,
-            confidence_score=0.5,
-            timestamp=datetime.now().isoformat(),
-            metadata={"error": "TODOs not implemented"}
+        sections = []
+        total_cost = 0.0
+        total_tokens = 0
+
+        for section_type, persona_type in section_config:
+            persona = self.personas.get_persona(persona_type)
+
+            content, token_usage, cost = await asyncio.to_thread(
+                self.generate_section_content,
+                persona=persona,
+                section_type=section_type,
+                scenario=scenario,
+                previous_sections=sections,
+            )
+
+            expected_elements = self._get_expected_elements(section_type)
+            quality = self.quality_validator.validate_section(
+                content,
+                section_type,
+                expected_elements,
+            )
+
+            if quality.overall_score < self.quality_validator.min_quality_threshold:
+                enhanced_persona = persona + "\n\nQuality improvement required:\n- " + "\n- ".join(quality.feedback)
+                content, token_usage, cost = await asyncio.to_thread(
+                    self.generate_section_content,
+                    persona=enhanced_persona,
+                    section_type=section_type,
+                    scenario=scenario,
+                    previous_sections=sections,
+                )
+                quality = self.quality_validator.validate_section(
+                    content,
+                    section_type,
+                    expected_elements,
+                )
+
+            section = ReportSection(
+                type=section_type,
+                title=self._get_section_title(section_type),
+                content=content,
+                agent_type=persona_type,
+                quality_score=quality.overall_score,
+                tokens_used=token_usage.total_tokens,
+                cost=cost,
+                timestamp=datetime.now().isoformat(),
+            )
+            sections.append(section)
+            total_cost += cost
+            total_tokens += token_usage.total_tokens
+
+        confidence_score = (
+            sum(section.quality_score for section in sections) / len(sections)
+            if sections else 0.0
         )
 
-        return dummy_report
+        return AnalysisReport(
+            scenario=scenario,
+            sections=sections,
+            executive_summary=self._generate_executive_summary(sections, scenario),
+            total_cost=total_cost,
+            total_tokens=total_tokens,
+            processing_time=time.time() - start_time,
+            confidence_score=confidence_score,
+            timestamp=datetime.now().isoformat(),
+            metadata={"model": self.model_name, "section_count": len(sections)},
+        )
 
     def _build_prompt(
         self,
