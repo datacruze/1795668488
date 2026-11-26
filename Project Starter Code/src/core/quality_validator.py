@@ -212,21 +212,58 @@ class QualityValidator:
         - Check coverage of expected_elements list
         - Cap the final score at 1.0
         """
-        score = 0.0
+        if not content or not content.strip():
+            return 0.0
 
-        # TODO 5: Implement groundedness scoring algorithm
-        # YOUR CODE HERE (approximately 35-45 lines)
-        # Steps:
-        # 1. Define section-specific keywords dictionary
-        # 2. Get keywords for this section_type
-        # 3. Calculate keyword coverage
-        # 4. Check for reasoning indicators
-        # 5. Check expected elements coverage
-        # 6. Calculate final score (cap at 1.0)
+        lowered = content.lower()
 
-        # BROKEN IMPLEMENTATION - FIX THIS!
-        logger.warning("TODO 5 not implemented: Groundedness scoring broken")
-        return 0.0  # Always returns 0 - FIX THIS!
+        keyword_map = {
+            "liability_assessment": [
+                "liability", "negligence", "breach", "duty", "causation",
+                "evidence", "precedent", "claim", "damages",
+            ],
+            "damage_calculation": [
+                "damages", "compensation", "calculation", "quantum", "lost profits",
+                "actual damages", "punitive damages", "economic loss", "amount",
+            ],
+            "prior_art_analysis": [
+                "prior art", "patent", "novelty", "obviousness", "validity",
+                "claims", "infringement", "citation",
+            ],
+            "competitive_landscape": [
+                "competitors", "market share", "positioning", "market", "licensing",
+                "competitive", "landscape", "position",
+            ],
+            "risk_assessment": [
+                "risk", "probability", "impact", "mitigation", "likelihood",
+                "exposure", "reputation", "legal",
+            ],
+            "strategic_recommendations": [
+                "recommendation", "strategy", "implementation", "timeline",
+                "resources", "action", "risk", "roi",
+            ],
+        }
+
+        keywords = keyword_map.get(section_type, ["analysis", "assessment", "conclusion"])
+        keyword_hits = sum(1 for keyword in keywords if keyword in lowered)
+        keyword_score = min(keyword_hits / max(len(keywords) * 0.5, 1), 1.0) * 0.4
+
+        reasoning_indicators = (
+            "based on", "because", "due to", "as a result", "therefore",
+            "concludes", "established", "shows", "supported by", "indicates",
+        )
+        reasoning_hits = sum(1 for indicator in reasoning_indicators if indicator in lowered)
+        reasoning_score = min(reasoning_hits / 3, 1.0) * 0.35
+
+        expected_score = 0.0
+        if expected_elements:
+            covered = sum(
+                1 for element in expected_elements
+                if element.lower() in lowered
+            )
+            expected_score = (covered / len(expected_elements)) * 0.3
+
+        return min(keyword_score + reasoning_score + expected_score, 1.0)
 
     def _calculate_completeness_score(self, content: str, expected_elements: List[str]) -> float:
         """Calculate how completely the content addresses requirements."""
