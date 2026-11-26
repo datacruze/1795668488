@@ -130,20 +130,42 @@ class QualityValidator:
         - Count sentences by splitting on '.'
         - Cap the final score at 1.0
         """
+        if not content or not content.strip():
+            return 0.0
+
         score = 0.0
+        lowered = content.lower()
 
-        # TODO 4: Implement coherence scoring algorithm
-        # YOUR CODE HERE (approximately 30-40 lines)
-        # Steps:
-        # 1. Check paragraph structure (split by '\n\n')
-        # 2. Count logical connectors
-        # 3. Check for structured thinking markers
-        # 4. Measure content depth (sentence count)
-        # 5. Calculate final score (cap at 1.0)
+        # Paragraph structure
+        paragraphs = [p.strip() for p in content.split("\n\n") if p.strip()]
+        if len(paragraphs) >= 2:
+            score += 0.3
 
-        # BROKEN IMPLEMENTATION - FIX THIS!
-        logger.warning("TODO 4 not implemented: Coherence scoring broken")
-        return 0.0  # Always returns 0 - FIX THIS!
+        # Logical connectors
+        connectors = (
+            "therefore", "however", "furthermore", "additionally",
+            "consequently", "thus", "moreover", "nevertheless",
+            "because", "while", "although",
+        )
+        if any(connector in lowered for connector in connectors):
+            score += 0.2
+
+        # Structured thinking markers
+        structure_markers = (
+            "first", "second", "third", "finally", "in conclusion",
+            "1.", "2.", "3.", "step 1", "step 2",
+        )
+        if any(marker in lowered for marker in structure_markers):
+            score += 0.2
+
+        # Content depth
+        sentences = [s.strip() for s in content.replace("!", ".").replace("?", ".").split(".") if s.strip()]
+        if len(sentences) >= 8:
+            score += 0.3
+        elif len(sentences) >= 4:
+            score += 0.15
+
+        return min(score, 1.0)
 
     def calculate_groundedness_score(
         self,
