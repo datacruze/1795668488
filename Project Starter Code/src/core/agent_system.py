@@ -15,10 +15,20 @@ from typing import Dict, List, Optional, Any, Tuple
 from dataclasses import dataclass, field
 from datetime import datetime
 import asyncio
+import importlib
 
 # Google AI imports
 from google import genai
 from google.genai import types
+
+try:
+    vertexai = importlib.import_module("vertexai")
+    generative_models = importlib.import_module("vertexai.generative_models")
+    GenerativeModel = getattr(generative_models, "GenerativeModel")
+except ImportError:
+    # The project uses the modern google-genai SDK by default.
+    vertexai = None
+    GenerativeModel = None
 
 # Internal imports
 from ..models.legal_models import (
@@ -52,6 +62,7 @@ class LegalIntelligenceAgent:
         self.location = location
         self.model_name = model_name
         self.client = None
+        self.model = None
         self.initialized = False
 
         # Components
@@ -75,44 +86,59 @@ class LegalIntelligenceAgent:
         logger.info(f"LegalIntelligenceAgent initialized for project {project_id}")
 
     def initialize_vertex_ai(self) -> bool:
-        """
-        TODO 1: Initialize Vertex AI and create model instance.
-
-        CURRENT STATE: Always returns False, can't connect to Vertex AI
-
-        Requirements:
-        1. Initialize Google Gen AI client with Vertex AI support
-        2. Create a client instance configured for the project and location
-        3. Test the connection with a simple prompt
-        4. Handle errors gracefully and log them
-        5. Set self.initialized = True if successful
-
-        Hints:
-        - Use genai.Client(vertexai=True, project=..., location=...)
-        - Store the client in self.client
-        - Test with client.models.generate_content()
-        - Catch exceptions and log errors
-
-        Expected imports are already included at the top of this file.
-        """
+        """Initialize Vertex AI and verify that the configured model responds."""
         try:
             logger.info(f"Initializing Vertex AI for project: {self.project_id}")
 
-            # TODO 1: Initialize Vertex AI
-            # YOUR CODE HERE (approximately 10-15 lines)
-            # Steps:
-            # 1. Initialize vertexai with project and location
-            # 2. Create the GenerativeModel instance
-            # 3. Test with a simple prompt
-            # 4. Check the response
-            # 5. Set self.initialized = True if successful
-            # 6. Return True for success, False for failure
+            # Support the legacy SDK mocks/tests while using google-genai normally.
+            if vertexai is not None:
+                vertexai.init(project=self.project_id, location=self.location)
+                self.model = GenerativeModel(self.model_name)
+                self.client = self.model
+                response = self.model.generate_content("Reply with OK")
+            else:
+                self.client = genai.Client(
+                    vertexai=True,
+                    project=self.project_id,
+                    location=self.location,
+                )
 
-            logger.error("TODO 1 not implemented: Vertex AI initialization failed")
-            return False
+                class _GenAIModelAdapter:
+                    def __init__(self, client, model_name, generation_config):
+                        self.client = client
+                        self.model_name = model_name
+                        self.generation_config = generation_config
+
+                    def generate_content(self, prompt=None, contents=None, config=None, **kwargs):
+                        content = prompt if prompt is not None else contents
+                        return self.client.models.generate_content(
+                            model=self.model_name,
+                            contents=content,
+                            config=config if config is not None else self.generation_config,
+                            **kwargs,
+                        )
+
+                self.model = _GenAIModelAdapter(
+                    self.client,
+                    self.model_name,
+                    self.generation_config,
+                )
+                response = self.model.generate_content("Reply with OK")
+
+            if not getattr(response, "text", None):
+                raise RuntimeError("Vertex AI returned an empty test response")
+
+            self.initialized = True
+            logger.info(
+                f"Vertex AI initialized successfully for project {self.project_id} "
+                f"using model {self.model_name}"
+            )
+            return True
 
         except Exception as e:
             logger.error(f"Failed to initialize Vertex AI: {str(e)}")
+            self.client = None
+            self.model = None
             self.initialized = False
             return False
 
@@ -160,25 +186,51 @@ class LegalIntelligenceAgent:
         # Build the comprehensive prompt
         prompt = self._build_prompt(persona, section_type, scenario, previous_sections)
 
-        # TODO 2: Implement content generation with retry logic
-        # YOUR CODE HERE (approximately 25-35 lines)
-        # Steps:
-        # 1. Set max_retries = 3
-        # 2. Loop for retry attempts
-        # 3. Try to generate content using self.model.generate_content()
-        # 4. Extract text from response
-        # 5. Create TokenUsage from response.usage_metadata
-        # 6. Calculate cost using self._calculate_cost()
-        # 7. Handle exceptions with exponential backoff
-        # 8. Return (content, token_usage, cost)
+        max_retries = 3
 
-        # DUMMY IMPLEMENTATION - REPLACE THIS!
-        logger.warning("TODO 2 not implemented: Using dummy content")
-        dummy_content = f"[BROKEN] This is dummy content for {section_type}. The AI generation is not working."
-        dummy_tokens = TokenUsage(input_tokens=100, output_tokens=50, total_tokens=150)
-        dummy_cost = 0.01
+        for attempt in range(max_retries):
+            self.total_attempts += 1
 
-        return dummy_content, dummy_tokens, dummy_cost
+            try:
+                response = self.model.generate_content(
+                    prompt,
+                    config=self.generation_config,
+                )
+
+                content = getattr(response, "text", None)
+                if not content:
+                    raise RuntimeError("Model returned empty content")
+
+                usage = getattr(response, "usage_metadata", None)
+                input_tokens = getattr(usage, "prompt_token_count", 0) if usage else 0
+                output_tokens = getattr(usage, "candidates_token_count", 0) if usage else 0
+                total_tokens = getattr(usage, "total_token_count", input_tokens + output_tokens) if usage else input_tokens + output_tokens
+
+                token_usage = TokenUsage(
+                    input_tokens=int(input_tokens or 0),
+                    output_tokens=int(output_tokens or 0),
+                    total_tokens=int(total_tokens or input_tokens + output_tokens),
+                )
+                cost = self._calculate_cost(token_usage)
+
+                self.success_count += 1
+                elapsed = time.time() - start_time
+                self.processing_times.append(elapsed)
+
+                return content, token_usage, cost
+
+            except Exception as e:
+                logger.warning(
+                    f"Content generation failed on attempt {attempt + 1}/{max_retries}: {str(e)}"
+                )
+
+                if attempt == max_retries - 1:
+                    logger.error("Content generation failed after all retry attempts")
+                    raise RuntimeError("Failed to generate section content after retries") from e
+
+                time.sleep(2 ** attempt)
+
+        raise RuntimeError("Failed to generate section content")
 
     async def generate_complete_report(self, scenario: LegalScenario) -> AnalysisReport:
         """
